@@ -9000,6 +9000,23 @@ Y_UNIT_TEST_SUITE(DataShardReadIteratorVectorTopK) {
             UNIT_ASSERT_VALUES_EQUAL(query->Record.GetStats().GetRows(), 2u);
         }
 
+        auto Status(TRowVersion target = TRowVersion::Min(), bool wrongSchema = false, bool wrongOwner = false) {
+            auto* replica = Follower();
+            auto& runtime = *Helper.Server->GetRuntime();
+            const auto node = ReplicaActor.NodeId() - runtime.GetNodeId(0);
+            const auto client = runtime.AllocateEdgeActor(node);
+            auto request = MakeHolder<TEvHnswCache::TEvStatusRequest>();
+            const auto& table = Helper.Tables.at("hnsw-lifecycle");
+            request->Record.SetTableOwnerId(replica->GetPathOwnerId() + wrongOwner);
+            request->Record.SetTablePathId(table.TableId.PathId.LocalPathId);
+            request->Record.SetSchemaVersion(replica->GetUserTables().at(table.TableId.PathId.LocalPathId)
+                ->GetTableSchemaVersion() + wrongSchema);
+            request->Record.SetTargetStep(target.Step);
+            request->Record.SetTargetTxId(target.TxId);
+            runtime.Send(new IEventHandle(ReplicaActor, client, request.Release(), 0, 789), node);
+            return runtime.GrabEdgeEvent<TEvHnswCache::TEvStatusResponse>(client);
+        }
+
         void SwapVectors() {
             ExecSQL(Helper.Server, Helper.Sender, R"(
                 UPSERT INTO `/Root/hnsw-lifecycle` (key, label, emb) VALUES
@@ -9008,6 +9025,38 @@ Y_UNIT_TEST_SUITE(DataShardReadIteratorVectorTopK) {
             )");
         }
     };
+
+    Y_UNIT_TEST(HnswFollowerStatusValidatesSchemaOwnerAndReadCheckpoint) {
+        THnswReplicaFixture fixture;
+        fixture.WarmReplica();
+        auto ready = fixture.Status();
+        UNIT_ASSERT_VALUES_EQUAL(ready->Cookie, 789u);
+        UNIT_ASSERT(ready->Get()->Record.GetReady());
+        UNIT_ASSERT(ready->Get()->Record.GetRepeatable());
+        UNIT_ASSERT(!ready->Get()->Record.GetGraphKey().empty());
+        UNIT_ASSERT(!fixture.Status(TRowVersion::Max())->Get()->Record.GetReady());
+        UNIT_ASSERT(!fixture.Status(TRowVersion::Min(), true)->Get()->Record.GetReady());
+        UNIT_ASSERT(!fixture.Status(TRowVersion::Min(), false, true)->Get()->Record.GetReady());
+        fixture.CheckPrepared(1);
+    }
+
+    Y_UNIT_TEST(HnswFollowerStatusRequiresSearchMemoryAndFeatureFlag) {
+        THnswReplicaFixture fixture;
+        fixture.WarmReplica();
+        fixture.Follower();
+        auto& runtime = *fixture.Helper.Server->GetRuntime();
+        const auto node = fixture.ReplicaActor.NodeId() - runtime.GetNodeId(0);
+        const auto client = runtime.AllocateEdgeActor(node);
+        runtime.Send(new IEventHandle(MakeHnswCacheId(), client, new TEvHnswCache::TEvRegister()), node);
+        auto tracker = runtime.GrabEdgeEvent<TEvHnswCache::TEvRegistered>(client)->Get()->Tracker;
+        const auto limit = tracker->GetLimit();
+        tracker->SetLimit(tracker->GetUsed());
+        UNIT_ASSERT(!fixture.Status()->Get()->Record.GetReady());
+        tracker->SetLimit(limit);
+        UNIT_ASSERT(fixture.Status()->Get()->Record.GetReady());
+        runtime.GetAppData(fixture.ReplicaActor.NodeId() - runtime.GetNodeId(0)).FeatureFlags.SetEnableHnswIndex(false);
+        UNIT_ASSERT(!fixture.Status()->Get()->Record.GetReady());
+    }
 
     Y_UNIT_TEST(HnswFollowerBootstrapsSharedGraphWithoutEnablingServing) {
         THnswReplicaFixture fixture;

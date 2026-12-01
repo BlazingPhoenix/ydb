@@ -184,6 +184,7 @@ namespace NKikimr::NDataShard {
         size_t GraphUseCount() const;
         bool RetireGraphIfOverLimit() const;
         bool IsGraphRetiring() const;
+        bool CanAdmitSearch(size_t k = 1, ui32 efSearch = 15) const;
         void SetGraphReservation(std::shared_ptr<void> reservation,
             std::shared_ptr<THnswCacheMemoryTracker> tracker = {}, bool deferDeletion = false);
 
@@ -229,7 +230,8 @@ namespace NKikimr::NDataShard {
         // formula as the build-time budget check.
         size_t EstimatedMemoryBytes() const;
 
-        // Estimates headroom for a search's queues, result merging and one visited list.
+        // Headroom for a search's queues, result merging and one visited list.
+        // Used by readiness admission; it does not allocate or retain storage.
         size_t EstimatedSearchMemoryBytes(size_t k = 1, ui32 efSearch = 15) const;
 
         // Estimates the memory required to hold an HNSW index over `rowCount`

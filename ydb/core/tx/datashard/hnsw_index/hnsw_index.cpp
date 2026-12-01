@@ -719,6 +719,10 @@ namespace NKikimr::NDataShard {
         return graph.MemoryTracker && graph.MemoryTracker->IsRetiring(graph.MemoryOwner);
     }
 
+    bool THnswIndex::CanAdmitSearch(size_t k, ui32 efSearch) const {
+        return bool(Impl->Graph->AcquireSearchMemory(Impl->EstimatedSearchAuxMemoryBytes(k, efSearch)));
+    }
+
     void THnswIndex::SetGraphReservation(std::shared_ptr<void> reservation,
             std::shared_ptr<THnswCacheMemoryTracker> tracker, bool deferDeletion) {
         Y_ENSURE(reservation && !Impl->Graph->Reservation && Impl->Graph.use_count() == 1,
