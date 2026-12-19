@@ -84,6 +84,12 @@ bool NeedToRunLocally(const TTask& task) {
     return false;
 }
 
+bool HasVectorScoreInput(const TTask& task) {
+    return AnyOf(task.Inputs, [](const auto& input) {
+        return input.Meta.VectorSearchSettings && input.Meta.VectorSearchSettings->HasScoreColumnIndex();
+    });
+}
+
 bool LimitCPU(TIntrusivePtr<TUserRequestContext> ctx) {
     return ctx->PoolId && ctx->PoolConfig.has_value() && ctx->PoolConfig->TotalCpuLimitPercentPerNode > 0;
 }
@@ -205,10 +211,11 @@ bool TKqpPlanner::SendStartKqpTasksRequest(ui32 requestId, const TActorId& targe
         return true;
     }
 
-    // Keep sorted reads on the executor. An older worker can ignore their ordering requirement.
+    // Older workers can ignore the ordering requirement or misinterpret a synthetic score column.
     const auto canRelocate = [&] {
         return !AnyOf(requestData.TaskIds, [&](ui64 taskId) {
-            return AnyOf(TasksGraph.GetTask(taskId).Inputs, [](const auto& input) {
+            const auto& task = TasksGraph.GetTask(taskId);
+            return HasVectorScoreInput(task) || AnyOf(task.Inputs, [](const auto& input) {
                 return input.Meta.FullTextSourceSettings && input.Meta.FullTextSourceSettings->GetSorted();
             });
         });
@@ -374,7 +381,11 @@ ui32 TKqpPlanner::GetCurrentRetryDelay(ui32 requestId) {
 }
 
 std::unique_ptr<IEventHandle> TKqpPlanner::AssignTasksToNodes() {
-    for (const auto& task : TasksGraph.GetTasks()) {
+    for (auto& task : TasksGraph.GetTasks()) {
+        // Enforce the score layout's placement requirement for restored graphs too.
+        if (HasVectorScoreInput(task)) {
+            task.Meta.ExpectedNodeId = ExecuterId.NodeId();
+        }
         if (task.Meta.ExpectedNodeId) {
             TasksPerNode[*task.Meta.ExpectedNodeId].emplace_back(task.Id);
         } else {
